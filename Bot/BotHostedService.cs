@@ -245,9 +245,7 @@ public sealed class BotHostedService : BackgroundService
 
     private async Task SendStartAsync(long chatId, string firstName, CancellationToken cancellationToken)
     {
-        var greeting = string.IsNullOrWhiteSpace(firstName)
-            ? "Здравствуйте!"
-            : $"Здравствуйте, {firstName}!";
+        var greeting = "Здравствуйте!";
 
         var text =
             $"{greeting}\n\n" +
