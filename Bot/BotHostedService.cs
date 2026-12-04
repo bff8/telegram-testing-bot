@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
@@ -245,8 +245,12 @@ public sealed class BotHostedService : BackgroundService
 
     private async Task SendStartAsync(long chatId, string firstName, CancellationToken cancellationToken)
     {
+        var greeting = string.IsNullOrWhiteSpace(firstName)
+            ? "Здравствуйте!"
+            : $"Здравствуйте, {firstName}!";
+
         var text =
-            $"Здравствуйте, {firstName}!\n\n" +
+            $"{greeting}\n\n" +
             "Этот бот предназначен для прохождения учебных тестов.\n" +
             "Ответы принимаются кнопками, на каждый тест отводится ограниченное время.\n\n" +
             "Команды:\n" +
