@@ -1,10 +1,10 @@
-using Microsoft.Data.Sqlite;
+using Npgsql;
 
 namespace TestingBot.Data;
 
 public static class SeedData
 {
-    public static void EnsureSeeded(SqliteConnection connection)
+    public static void EnsureSeeded(NpgsqlConnection connection)
     {
         using var check = connection.CreateCommand();
         check.CommandText = "SELECT COUNT(*) FROM Tests";
@@ -31,22 +31,22 @@ public static class SeedData
         transaction.Commit();
     }
 
-    private static int InsertTest(SqliteConnection connection, SqliteTransaction transaction, TestSeed test)
+    private static int InsertTest(NpgsqlConnection connection, NpgsqlTransaction transaction, TestSeed test)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
             "INSERT INTO Tests (Title, Description, TimeLimitMinutes) " +
-            "VALUES ($title, $description, $limit); SELECT last_insert_rowid();";
-        command.Parameters.AddWithValue("$title", test.Title);
-        command.Parameters.AddWithValue("$description", test.Description);
-        command.Parameters.AddWithValue("$limit", test.TimeLimitMinutes);
+            "VALUES (@title, @description, @limit) RETURNING Id;";
+        command.Parameters.AddWithValue("@title", test.Title);
+        command.Parameters.AddWithValue("@description", test.Description);
+        command.Parameters.AddWithValue("@limit", test.TimeLimitMinutes);
         return Convert.ToInt32(command.ExecuteScalar());
     }
 
     private static int InsertQuestion(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         int testId,
         QuestionSeed question,
         int sortOrder)
@@ -55,16 +55,16 @@ public static class SeedData
         command.Transaction = transaction;
         command.CommandText =
             "INSERT INTO Questions (TestId, Text, SortOrder) " +
-            "VALUES ($testId, $text, $sortOrder); SELECT last_insert_rowid();";
-        command.Parameters.AddWithValue("$testId", testId);
-        command.Parameters.AddWithValue("$text", question.Text);
-        command.Parameters.AddWithValue("$sortOrder", sortOrder);
+            "VALUES (@testId, @text, @sortOrder) RETURNING Id;";
+        command.Parameters.AddWithValue("@testId", testId);
+        command.Parameters.AddWithValue("@text", question.Text);
+        command.Parameters.AddWithValue("@sortOrder", sortOrder);
         return Convert.ToInt32(command.ExecuteScalar());
     }
 
     private static void InsertOptions(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         int questionId,
         QuestionSeed question)
     {
@@ -77,10 +77,10 @@ public static class SeedData
             command.Transaction = transaction;
             command.CommandText =
                 "INSERT INTO Options (QuestionId, Text, IsCorrect) " +
-                "VALUES ($questionId, $text, $isCorrect)";
-            command.Parameters.AddWithValue("$questionId", questionId);
-            command.Parameters.AddWithValue("$text", options[index]);
-            command.Parameters.AddWithValue("$isCorrect", index == question.CorrectIndex ? 1 : 0);
+                "VALUES (@questionId, @text, @isCorrect)";
+            command.Parameters.AddWithValue("@questionId", questionId);
+            command.Parameters.AddWithValue("@text", options[index]);
+            command.Parameters.AddWithValue("@isCorrect", index == question.CorrectIndex);
             command.ExecuteNonQuery();
         }
     }

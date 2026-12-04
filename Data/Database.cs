@@ -1,5 +1,5 @@
-using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 
 namespace TestingBot.Data;
 
@@ -9,12 +9,13 @@ public sealed class Database
 
     public Database(IConfiguration configuration)
     {
-        _connectionString = configuration.GetConnectionString("Default") ?? "Data Source=testing.db";
+        _connectionString = configuration.GetConnectionString("Default")
+            ?? throw new InvalidOperationException("Не задана строка подключения к PostgreSQL.");
     }
 
-    public SqliteConnection CreateConnection()
+    public NpgsqlConnection CreateConnection()
     {
-        var connection = new SqliteConnection(_connectionString);
+        var connection = new NpgsqlConnection(_connectionString);
         connection.Open();
         return connection;
     }

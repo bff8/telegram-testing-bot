@@ -1,5 +1,5 @@
 using System.Globalization;
-using Microsoft.Data.Sqlite;
+using Npgsql;
 using Microsoft.Extensions.Options;
 using TestingBot.Configuration;
 using TestingBot.Data;
@@ -36,7 +36,7 @@ public sealed class TestService
                 reader.GetInt32(0),
                 reader.GetString(1),
                 reader.GetString(2),
-                reader.GetInt32(4),
+                Convert.ToInt32(reader.GetInt64(4)),
                 reader.GetInt32(3)));
         }
 
@@ -59,11 +59,11 @@ public sealed class TestService
         command.Transaction = transaction;
         command.CommandText =
             "INSERT INTO Attempts (UserId, TestId, StartedAt, TotalCount) " +
-            "VALUES ($userId, $testId, $startedAt, $total); SELECT last_insert_rowid();";
-        command.Parameters.AddWithValue("$userId", userId);
-        command.Parameters.AddWithValue("$testId", testId);
-        command.Parameters.AddWithValue("$startedAt", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$total", total);
+            "VALUES (@userId, @testId, @startedAt, @total) RETURNING Id;";
+        command.Parameters.AddWithValue("@userId", userId);
+        command.Parameters.AddWithValue("@testId", testId);
+        command.Parameters.AddWithValue("@startedAt", DateTime.UtcNow);
+        command.Parameters.AddWithValue("@total", total);
         var attemptId = Convert.ToInt32(command.ExecuteScalar());
         transaction.Commit();
         return attemptId;
@@ -74,8 +74,8 @@ public sealed class TestService
         using var connection = _database.CreateConnection();
         using var command = connection.CreateCommand();
         command.CommandText =
-            "SELECT Id FROM Questions WHERE TestId = $testId ORDER BY SortOrder LIMIT 1";
-        command.Parameters.AddWithValue("$testId", testId);
+            "SELECT Id FROM Questions WHERE TestId = @testId ORDER BY SortOrder LIMIT 1";
+        command.Parameters.AddWithValue("@testId", testId);
         var id = command.ExecuteScalar();
         return id is null ? null : LoadQuestion(connection, Convert.ToInt32(id));
     }
@@ -106,9 +106,9 @@ public sealed class TestService
         {
             check.Transaction = transaction;
             check.CommandText =
-                "SELECT COUNT(*) FROM AttemptAnswers WHERE AttemptId = $attemptId AND QuestionId = $questionId";
-            check.Parameters.AddWithValue("$attemptId", attemptId);
-            check.Parameters.AddWithValue("$questionId", questionId);
+                "SELECT COUNT(*) FROM AttemptAnswers WHERE AttemptId = @attemptId AND QuestionId = @questionId";
+            check.Parameters.AddWithValue("@attemptId", attemptId);
+            check.Parameters.AddWithValue("@questionId", questionId);
             if (Convert.ToInt32(check.ExecuteScalar()) > 0)
             {
                 transaction.Rollback();
@@ -128,9 +128,9 @@ public sealed class TestService
         using (var option = connection.CreateCommand())
         {
             option.Transaction = transaction;
-            option.CommandText = "SELECT IsCorrect FROM Options WHERE Id = $optionId AND QuestionId = $questionId";
-            option.Parameters.AddWithValue("$optionId", optionId);
-            option.Parameters.AddWithValue("$questionId", questionId);
+            option.CommandText = "SELECT IsCorrect FROM Options WHERE Id = @optionId AND QuestionId = @questionId";
+            option.Parameters.AddWithValue("@optionId", optionId);
+            option.Parameters.AddWithValue("@questionId", questionId);
             var value = option.ExecuteScalar();
             if (value is null)
             {
@@ -138,7 +138,7 @@ public sealed class TestService
                 return NotFound();
             }
 
-            isCorrect = Convert.ToInt32(value) == 1;
+            isCorrect = Convert.ToBoolean(value);
         }
 
         try
@@ -147,15 +147,15 @@ public sealed class TestService
             insert.Transaction = transaction;
             insert.CommandText =
                 "INSERT INTO AttemptAnswers (AttemptId, QuestionId, OptionId, IsCorrect, AnsweredAt) " +
-                "VALUES ($attemptId, $questionId, $optionId, $isCorrect, $answeredAt)";
-            insert.Parameters.AddWithValue("$attemptId", attemptId);
-            insert.Parameters.AddWithValue("$questionId", questionId);
-            insert.Parameters.AddWithValue("$optionId", optionId);
-            insert.Parameters.AddWithValue("$isCorrect", isCorrect ? 1 : 0);
-            insert.Parameters.AddWithValue("$answeredAt", DateTime.UtcNow.ToString("O"));
+                "VALUES (@attemptId, @questionId, @optionId, @isCorrect, @answeredAt)";
+            insert.Parameters.AddWithValue("@attemptId", attemptId);
+            insert.Parameters.AddWithValue("@questionId", questionId);
+            insert.Parameters.AddWithValue("@optionId", optionId);
+            insert.Parameters.AddWithValue("@isCorrect", isCorrect);
+            insert.Parameters.AddWithValue("@answeredAt", DateTime.UtcNow);
             insert.ExecuteNonQuery();
         }
-        catch (SqliteException)
+        catch (PostgresException ex) when (ex.SqlState == "23505")
         {
             transaction.Rollback();
             return new AnswerOutcome(AnswerStatus.AlreadyAnswered, false, 0, attempt.TotalCount, attempt.Title, null);
@@ -184,10 +184,10 @@ public sealed class TestService
             "FROM Attempts a " +
             "JOIN Tests t ON t.Id = a.TestId " +
             "JOIN Users u ON u.Id = a.UserId " +
-            "WHERE u.TelegramId = $telegramId AND a.FinishedAt IS NOT NULL " +
-            "ORDER BY a.FinishedAt DESC LIMIT $limit";
-        command.Parameters.AddWithValue("$telegramId", telegramId);
-        command.Parameters.AddWithValue("$limit", _options.HistoryLimit);
+            "WHERE u.TelegramId = @telegramId AND a.FinishedAt IS NOT NULL " +
+            "ORDER BY a.FinishedAt DESC LIMIT @limit";
+        command.Parameters.AddWithValue("@telegramId", telegramId);
+        command.Parameters.AddWithValue("@limit", _options.HistoryLimit);
 
         var items = new List<HistoryItem>();
         using var reader = command.ExecuteReader();
@@ -195,10 +195,7 @@ public sealed class TestService
         {
             var correct = reader.GetInt32(1);
             var total = reader.GetInt32(2);
-            var finishedAt = DateTime.Parse(
-                reader.GetString(3),
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind).ToLocalTime();
+            var finishedAt = reader.GetDateTime(3).ToLocalTime();
             var percent = total == 0 ? 0 : Math.Round(correct * 100.0 / total, 1);
             items.Add(new HistoryItem(reader.GetString(0), correct, total, finishedAt, percent));
         }
@@ -212,13 +209,13 @@ public sealed class TestService
         using var command = connection.CreateCommand();
         command.CommandText =
             "SELECT COALESCE(NULLIF(u.FirstName, ''), u.Username, 'Пользователь'), " +
-            "AVG(a.CorrectCount * 100.0 / a.TotalCount), COUNT(*) " +
+            "AVG(a.CorrectCount * 100.0 / a.TotalCount)::float8, COUNT(*) " +
             "FROM Attempts a JOIN Users u ON u.Id = a.UserId " +
             "WHERE a.FinishedAt IS NOT NULL " +
             "GROUP BY u.Id " +
-            "ORDER BY AVG(a.CorrectCount * 100.0 / a.TotalCount) DESC " +
-            "LIMIT $limit";
-        command.Parameters.AddWithValue("$limit", _options.RatingLimit);
+            "ORDER BY AVG(a.CorrectCount * 100.0 / a.TotalCount)::float8 DESC " +
+            "LIMIT @limit";
+        command.Parameters.AddWithValue("@limit", _options.RatingLimit);
 
         var items = new List<RatingItem>();
         using var reader = command.ExecuteReader();
@@ -227,7 +224,7 @@ public sealed class TestService
             items.Add(new RatingItem(
                 reader.GetString(0),
                 Math.Round(reader.GetDouble(1), 1),
-                reader.GetInt32(2)));
+                Convert.ToInt32(reader.GetInt64(2))));
         }
 
         return items;
@@ -239,8 +236,8 @@ public sealed class TestService
     }
 
     private static int EnsureUser(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         long telegramId,
         string? username,
         string? firstName)
@@ -250,48 +247,48 @@ public sealed class TestService
             upsert.Transaction = transaction;
             upsert.CommandText =
                 "INSERT INTO Users (TelegramId, Username, FirstName, CreatedAt) " +
-                "VALUES ($telegramId, $username, $firstName, $createdAt) " +
+                "VALUES (@telegramId, @username, @firstName, @createdAt) " +
                 "ON CONFLICT(TelegramId) DO UPDATE SET Username = excluded.Username, FirstName = excluded.FirstName";
-            upsert.Parameters.AddWithValue("$telegramId", telegramId);
-            upsert.Parameters.AddWithValue("$username", (object?)username ?? DBNull.Value);
-            upsert.Parameters.AddWithValue("$firstName", (object?)firstName ?? DBNull.Value);
-            upsert.Parameters.AddWithValue("$createdAt", DateTime.UtcNow.ToString("O"));
+            upsert.Parameters.AddWithValue("@telegramId", telegramId);
+            upsert.Parameters.AddWithValue("@username", (object?)username ?? DBNull.Value);
+            upsert.Parameters.AddWithValue("@firstName", (object?)firstName ?? DBNull.Value);
+            upsert.Parameters.AddWithValue("@createdAt", DateTime.UtcNow);
             upsert.ExecuteNonQuery();
         }
 
         using var select = connection.CreateCommand();
         select.Transaction = transaction;
-        select.CommandText = "SELECT Id FROM Users WHERE TelegramId = $telegramId";
-        select.Parameters.AddWithValue("$telegramId", telegramId);
+        select.CommandText = "SELECT Id FROM Users WHERE TelegramId = @telegramId";
+        select.Parameters.AddWithValue("@telegramId", telegramId);
         return Convert.ToInt32(select.ExecuteScalar());
     }
 
-    private static int GetQuestionCount(SqliteConnection connection, SqliteTransaction transaction, int testId)
+    private static int GetQuestionCount(NpgsqlConnection connection, NpgsqlTransaction transaction, int testId)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT COUNT(*) FROM Questions WHERE TestId = $testId";
-        command.Parameters.AddWithValue("$testId", testId);
+        command.CommandText = "SELECT COUNT(*) FROM Questions WHERE TestId = @testId";
+        command.Parameters.AddWithValue("@testId", testId);
         return Convert.ToInt32(command.ExecuteScalar());
     }
 
     private static QuestionInfo? GetNextQuestion(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         int testId,
         int currentSortOrder)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "SELECT Id FROM Questions WHERE TestId = $testId AND SortOrder > $sortOrder ORDER BY SortOrder LIMIT 1";
-        command.Parameters.AddWithValue("$testId", testId);
-        command.Parameters.AddWithValue("$sortOrder", currentSortOrder);
+            "SELECT Id FROM Questions WHERE TestId = @testId AND SortOrder > @sortOrder ORDER BY SortOrder LIMIT 1";
+        command.Parameters.AddWithValue("@testId", testId);
+        command.Parameters.AddWithValue("@sortOrder", currentSortOrder);
         var id = command.ExecuteScalar();
         return id is null ? null : LoadQuestion(connection, Convert.ToInt32(id));
     }
 
-    private static QuestionInfo? LoadQuestion(SqliteConnection connection, int questionId)
+    private static QuestionInfo? LoadQuestion(NpgsqlConnection connection, int questionId)
     {
         int testId;
         string text;
@@ -299,8 +296,8 @@ public sealed class TestService
 
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT TestId, Text, SortOrder FROM Questions WHERE Id = $id";
-            command.Parameters.AddWithValue("$id", questionId);
+            command.CommandText = "SELECT TestId, Text, SortOrder FROM Questions WHERE Id = @id";
+            command.Parameters.AddWithValue("@id", questionId);
             using var reader = command.ExecuteReader();
             if (!reader.Read())
             {
@@ -315,12 +312,12 @@ public sealed class TestService
         var options = new List<OptionInfo>();
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT Id, Text, IsCorrect FROM Options WHERE QuestionId = $id ORDER BY Id";
-            command.Parameters.AddWithValue("$id", questionId);
+            command.CommandText = "SELECT Id, Text, IsCorrect FROM Options WHERE QuestionId = @id ORDER BY Id";
+            command.Parameters.AddWithValue("@id", questionId);
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                options.Add(new OptionInfo(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2) == 1));
+                options.Add(new OptionInfo(reader.GetInt32(0), reader.GetString(1), reader.GetBoolean(2)));
             }
         }
 
@@ -328,8 +325,8 @@ public sealed class TestService
     }
 
     private static AttemptRow? LoadAttempt(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         int attemptId,
         long telegramId)
     {
@@ -340,9 +337,9 @@ public sealed class TestService
             "FROM Attempts a " +
             "JOIN Users u ON u.Id = a.UserId " +
             "JOIN Tests t ON t.Id = a.TestId " +
-            "WHERE a.Id = $attemptId AND u.TelegramId = $telegramId";
-        command.Parameters.AddWithValue("$attemptId", attemptId);
-        command.Parameters.AddWithValue("$telegramId", telegramId);
+            "WHERE a.Id = @attemptId AND u.TelegramId = @telegramId";
+        command.Parameters.AddWithValue("@attemptId", attemptId);
+        command.Parameters.AddWithValue("@telegramId", telegramId);
 
         using var reader = command.ExecuteReader();
         if (!reader.Read())
@@ -350,48 +347,43 @@ public sealed class TestService
             return null;
         }
 
-        var startedAt = DateTime.Parse(
-            reader.GetString(2),
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.RoundtripKind);
+        var startedAt = reader.GetDateTime(2);
 
-        DateTime? finishedAt = reader.IsDBNull(3)
-            ? null
-            : DateTime.Parse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        DateTime? finishedAt = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
 
         return new AttemptRow(
             reader.GetInt32(0),
             reader.GetInt32(1),
             startedAt,
             finishedAt,
-            reader.GetInt32(4),
+            Convert.ToInt32(reader.GetInt64(4)),
             reader.GetInt32(5),
             reader.GetString(6));
     }
 
-    private static int CountCorrect(SqliteConnection connection, SqliteTransaction transaction, int attemptId)
+    private static int CountCorrect(NpgsqlConnection connection, NpgsqlTransaction transaction, int attemptId)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "SELECT COUNT(*) FROM AttemptAnswers WHERE AttemptId = $attemptId AND IsCorrect = 1";
-        command.Parameters.AddWithValue("$attemptId", attemptId);
+            "SELECT COUNT(*) FROM AttemptAnswers WHERE AttemptId = @attemptId AND IsCorrect = true";
+        command.Parameters.AddWithValue("@attemptId", attemptId);
         return Convert.ToInt32(command.ExecuteScalar());
     }
 
     private static void Finish(
-        SqliteConnection connection,
-        SqliteTransaction transaction,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         int attemptId,
         int correctCount)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "UPDATE Attempts SET FinishedAt = $finishedAt, CorrectCount = $correct WHERE Id = $attemptId";
-        command.Parameters.AddWithValue("$finishedAt", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$correct", correctCount);
-        command.Parameters.AddWithValue("$attemptId", attemptId);
+            "UPDATE Attempts SET FinishedAt = @finishedAt, CorrectCount = @correct WHERE Id = @attemptId";
+        command.Parameters.AddWithValue("@finishedAt", DateTime.UtcNow);
+        command.Parameters.AddWithValue("@correct", correctCount);
+        command.Parameters.AddWithValue("@attemptId", attemptId);
         command.ExecuteNonQuery();
     }
 
